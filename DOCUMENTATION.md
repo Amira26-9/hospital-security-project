@@ -1,153 +1,324 @@
 # Security Documentation — City Hospital Appointment Portal
 
-**المؤسسة / الفكرة:** موقع مستشفى (City Hospital) لحجز مواعيد الأطباء. المريض يسجّل ويدخل، يدوّر على دكتور، يشوف جدوله، ويحجز ميعاد. الطبيب يشوف مرضاه ويكتب ملاحظات طبية.
+## Project Overview
 
-**التقنيات:** Python + Flask + SQLite. المشروع مكتوب نسختين: `app_vulnerable.py` (فيها ثغرات عن قصد للتعلّم) و`app_secure.py` (النسخة المؤمّنة).
+**Institution:** City Hospital — Hospital Appointment Portal.
 
-> كل الفحص والهجمات في المستند ده اتعملت على نسخة محلية على الجهاز (127.0.0.1) لأغراض تعليمية.
+The application allows patients to register, log in, search for doctors, view schedules, and book appointments. Doctors can view their assigned patients and write medical notes.
+
+**Technologies:** Python, Flask, SQLite.
+
+The project contains two versions:
+- `app_vulnerable.py`: intentionally vulnerable version for educational testing.
+- `app_secure.py`: version containing security improvements.
+
+All security testing was performed on the local machine using `127.0.0.1` for educational purposes and with test accounts.
 
 ---
 
-## 0. الروابط (Links)
+## 0. Links
 
-| العنصر | الرابط |
+| Item | Link |
 |---|---|
-| كود المصدر (GitHub) | `__ حطوا لينك الريبو هنا __` |
-| تسجيل الجزء العملي (Google Drive) | `__ حطوا لينك الفيديو هنا __` |
-| تقرير الفحص قبل (ZAP Before) | `evidence/zap_before_vulnerable.html` |
-| تقرير الفحص بعد (ZAP After) | `evidence/zap_after_secure.html` |
+| Source Code (GitHub) | Add repository link |
+| Practical Recording (Google Drive) | Add recording link |
+| ZAP Before Report | `evidence/zap_before_vulnerable.html` |
+| ZAP After Report | `evidence/zap_after_secure_5001.html` |
 
 ---
 
-## 1. الأصول (Assets)
+## 1. Assets
 
-الحاجات اللي بنحميها في التطبيق:
-
-| # | Asset | النوع | ليه مهم |
+| # | Asset | Type | Importance |
 |---|---|---|---|
-| A1 | بيانات دخول المستخدمين (username/password) | سرّية | لو اتسربت، حد يدخل بحساب غيره |
-| A2 | بيانات المرضى والحجوزات (notes, dates) | سرّية + خصوصية | بيانات صحية حسّاسة |
-| A3 | الملاحظات الطبية (medical notes) | سرّية + سلامة | يكتبها الطبيب بس، وتتقري بس |
-| A4 | جلسة المستخدم (session cookie) | سرّية + سلامة | سرقتها = انتحال شخصية |
-| A5 | جدول المواعيد والحجز | سلامة + توافر | التلاعب بيه يفسد النظام |
-| A6 | قاعدة البيانات كلها | سرّية + سلامة | الهدف النهائي لأي مهاجم |
-| A7 | سجل الأحداث (audit log) | سلامة | إثبات مين عمل إيه |
+| A1 | User login credentials | Confidentiality | Prevent unauthorized account access |
+| A2 | Patient and appointment data | Confidentiality and Privacy | Protect patient information |
+| A3 | Medical notes | Confidentiality and Integrity | Only authorized doctors should manage notes |
+| A4 | User session cookies | Confidentiality and Integrity | Prevent session misuse |
+| A5 | Appointment and booking records | Integrity and Availability | Prevent unauthorized modifications |
+| A6 | Application database | Confidentiality and Integrity | Protect stored application data |
+| A7 | Audit log | Integrity | Track important application activities |
 
 ---
 
-## 2. الأدوار والصلاحيات (Roles) وربطها بالصفحات والأصول
+## 2. Roles and Permissions
 
-دورين: **Patient** و**Doctor**، وزائر مش مسجّل (Guest).
+The application supports two main roles: Patient and Doctor. Guests can access public pages.
 
-| الصفحة / الـ Route | Guest | Patient | Doctor | الأصول اللي بتلمسها |
+| Page / Route | Guest | Patient | Doctor |
+|---|---|---|---|
+| `/`, `/search`, `/doctors/<id>` | Allowed | Allowed | Allowed |
+| `/register`, `/login` | Allowed | Not applicable | Not applicable |
+| `/dashboard` | Denied | Own appointments | Assigned patients |
+| `/book` | Denied | Allowed | According to application rules |
+| `/appointment/<id>` | Denied | Own appointments | Assigned patients |
+| `/appointment/<id>/cancel` | Denied | Own appointments | Denied |
+| `/appointment/<id>/note` | Denied | Denied | Authorized patients only |
+| `/doctor` | Denied | Denied | Allowed |
+| `/logout` | Not applicable | Allowed | Allowed |
+
+Authorization is implemented through login and role checks, together with appointment ownership checks.
+
+---
+
+## 3. Potential Threats
+
+| # | Threat | Target Asset | Affected Area | Risk |
 |---|---|---|---|---|
-| `/` , `/search` , `/doctors/<id>` | ✅ | ✅ | ✅ | معلومات عامة عن الأطباء |
-| `/register` , `/login` | ✅ | — | — | A1 |
-| `/dashboard` | ❌ | ✅ (حجوزاته هو) | ✅ | A2 |
-| `/book` | ❌ | ✅ | ✅ | A5 |
-| `/appointment/<id>` | ❌ | ✅ (بتاعه بس) | ✅ (مرضاه بس) | A2, A3 |
-| `/appointment/<id>/cancel` | ❌ | ✅ (بتاعه بس) | ❌ | A5 |
-| `/appointment/<id>/note` | ❌ | ❌ | ✅ (مرضاه بس) | A3 |
-| `/doctor` | ❌ | ❌ | ✅ | A2 |
-| `/logout` | ❌ | ✅ | ✅ | A4 |
-
-**قاعدة الصلاحية:** الدخول (authentication) بيتحقّق بـ `login_required`، والدور (authorization) بـ `login_required(role="doctor")`، وملكية السجل بـ `get_appointment()` اللي بيرجّع 403 لو مش صاحب الحجز ولا دكتوره.
-
----
-
-## 3. الهجمات المحتملة (Threat List)
-
-| # | الهجوم | الأصل المستهدف | الصفحة | الخطورة |
-|---|---|---|---|---|
-| T1 | SQL Injection | A1, A6 | `/login`, `/search` | High |
-| T2 | IDOR (الوصول لسجل غيرك بالرقم) | A2, A3 | `/appointment/<id>` | High |
-| T3 | Broken Access Control / Forced Browsing | A2 | `/doctor` | High |
-| T4 | Stored XSS | A4 | notes في `/doctor`, `/appointment` | Medium |
-| T5 | CSRF | A5 | أي POST | Medium |
-| T6 | Brute Force على الباسورد | A1 | `/login` | Medium |
-| T7 | Plaintext passwords | A1, A6 | قاعدة البيانات | High |
-| T8 | Weak/guessable session key | A4 | الجلسة | High |
-| T9 | Parameter Tampering (تاريخ/دكتور) | A5 | `/book` | Medium |
-| T10 | Information disclosure (رسائل الخطأ + نسخة السيرفر) | A6 | كل الصفحات | Low |
-| T11 | Sensitive data caching | A2 | صفحات المرضى | Low |
-| T12 | Clickjacking | A4 | كل الصفحات | Low |
+| T1 | SQL Injection | A1, A6 | Login and Search | High |
+| T2 | IDOR | A2, A3 | Appointment pages | High |
+| T3 | Broken Access Control | A2 | Doctor pages | High |
+| T4 | Stored XSS | A2, A3 | Medical notes | Medium |
+| T5 | CSRF | A5 | POST requests | Medium |
+| T6 | Brute Force | A1 | Login | Medium |
+| T7 | Plaintext Password Storage | A1, A6 | Database | High |
+| T8 | Weak Session Secret | A4 | Session management | High |
+| T9 | Parameter Tampering | A5 | Booking | Medium |
+| T10 | Information Disclosure | A6 | HTTP responses | Low |
+| T11 | Sensitive Data Caching | A2 | Patient pages | Low |
+| T12 | Clickjacking | A4 | Application pages | Low |
 
 ---
 
-## 4. الهجمات اللي اتنفّذت عمليًا (مع الإثبات)
+## 4. Practical Security Testing
 
-الإثباتات كلها في مجلد `evidence/`. نفّذنا أكتر من هجومين (المطلوب هجومين على الأقل):
+### 4.1 SQL Injection
 
-### الهجوم 1 — SQL Injection بـ sqlmap
-- **الأداة:** sqlmap. **الهدف:** `/login` و`/search` في النسخة الضعيفة.
-- **النتيجة:** الاتنين قابلين للحقن (SQLite)، واستخرجنا جدول `users` كامل بالباسوردات الصريحة.
-- **الإثبات:** `evidence/01_sqlmap_login_vulnerable.txt` ، `evidence/03_sqlmap_search_vulnerable.txt` ، `evidence/02_sqlmap_dump_users.txt`.
-- **على النسخة المؤمّنة:** `evidence/04_sqlmap_login_secure.txt` → *all tested parameters do not appear to be injectable*.
+**Tool:** sqlmap.
 
-### الهجوم 2 — اعتراض وتعديل الطلبات (Intercept & Modify)
-المبدأ زي ما بيتعمل في ZAP/Burp: نمسك الطلب ونغيّر قيمة ونبعته تاني. الإثبات في `evidence/05_intercept_modify.txt`:
-- **IDOR:** مريض بيغيّر رقم الحجز لـ 2 → الضعيفة بترجّع بيانات مريض تاني (200)، المؤمّنة 403.
-- **Forced browsing:** مريض بيطلب `/doctor` → الضعيفة 200، المؤمّنة 403.
-- **Parameter tampering:** حجز بتاريخ قديم → الضعيفة بتقبله، المؤمّنة بترفض (409).
+The vulnerable application was tested on the local environment.
 
-### فحص آلي بـ OWASP ZAP (Before / After)
-- **Before:** `evidence/zap_before_vulnerable.html` → High=3.
-- **After:** `evidence/zap_after_secure.html` → High=0, Medium=0, Low=0.
+Evidence files:
+- `evidence/01_sqlmap_login_vulnerable.txt`
+- `evidence/03_sqlmap_search_vulnerable.txt`
 
-### طريقة التكرار يدويًا في ZAP/Burp (للتسجيل)
-1. ظبط المتصفح على بروكسي ZAP (127.0.0.1:8080) وفعّل Intercept.
-2. اعمل login كـ patient1، افتح حجزك، وفي ZAP غيّر `/appointment/1` لـ `/appointment/2` واضغط Forward.
-3. النسخة الضعيفة هتعرض بيانات مريض تاني، والمؤمّنة هترجّع 403.
-4. كرّر مع طلب `/doctor`، ومع تعديل `date`/`doctor_id` في طلب `/book`.
+The secure login test is documented in:
+- `evidence/04_sqlmap_login_secure.txt`
+
+The secure test reported that the tested parameters did not appear to be injectable.
+
+Sensitive database contents and credentials must not be included in shared evidence or presentations. Any database-testing evidence should use test data and be sanitized before sharing.
+
+### 4.2 Request Modification Using OWASP ZAP
+
+OWASP ZAP Request Editor was used to inspect, modify, and resend search requests.
+
+**Vulnerable application:**
+- Original request: `GET /search?q=doctor`
+- Modified request: `GET /search?q=nurse`
+- Response: `HTTP/1.1 200 OK`
+
+**Secure application:**
+- Original request: `GET /search?name=&specialty=Cardiology&location=Cairo`
+- Modified request: `GET /search?name=&specialty=Dermatology&location=Cairo`
+- Response: `HTTP/1.1 200 OK`
+
+Evidence:
+- `evidence/05_intercept_modify.txt`
+
+These tests demonstrate that ZAP Request Editor was used to inspect and modify requests.
+
+**Important:** Both modified search requests were accepted. This test demonstrates request modification, but it does not prove that unauthorized access was blocked.
+
+---
+### 4.3 IDOR and Forced Browsing Protection Tests
+
+Two additional access-control tests were performed against the secure application while logged in as the test account `patient1`.
+
+**Test 1: IDOR Protection**
+
+Target:
+
+`http://127.0.0.1:5001/appointment/2`
+
+Result:
+
+The application displayed:
+
+"You are not allowed to view this page."
+
+Conclusion:
+
+The secure application denied access to the requested appointment, demonstrating appointment access-control enforcement.
+
+**Test 2: Forced Browsing Protection**
+
+Target:
+
+`http://127.0.0.1:5001/doctor`
+
+Result:
+
+The application displayed:
+
+"You are not allowed to view this page."
+
+Conclusion:
+
+The secure application prevented a patient account from accessing the doctor-only page.
+
+**Evidence:**
+
+Both test results are documented in:
+
+`evidence/05_intercept_modify.txt`
+
+These tests demonstrate access-control enforcement in the secure application using test accounts.
+
+## 5. OWASP ZAP Security Scan
+
+Two automated scans were performed against the local application.
+
+### 5.1 Before Scan — Vulnerable Application
+
+Target:
+
+`http://127.0.0.1:5000`
+
+Report:
+
+`evidence/zap_before_vulnerable.html`
+
+| Risk Level | Number of Alerts |
+|---|---:|
+| High | 2 |
+| Medium | 3 |
+| Low | 4 |
+| Informational | 2 |
+
+High-risk alerts:
+- Path Traversal
+- SQL Injection
+
+These are scanner findings and should be interpreted with their individual evidence. A scanner alert alone does not establish that every reported issue is exploitable.
+
+### 5.2 After Scan — Secure Application
+
+Target:
+
+`http://127.0.0.1:5001`
+
+Report:
+
+`evidence/zap_after_secure_5001.html`
+
+| Risk Level | Number of Alerts |
+|---|---:|
+| High | 0 |
+| Medium | 3 |
+| Low | 6 |
+| Informational | 6 |
+
+Medium alerts:
+1. Absence of Anti-CSRF Tokens
+2. Content Security Policy (CSP) Header Not Set
+3. Missing Anti-clickjacking Header
+
+Low alerts:
+1. Cookie with SameSite Attribute None
+2. Cookie without SameSite Attribute
+3. Server Leaks Version Information
+4. Strict-Transport-Security Header Not Set
+5. Timestamp Disclosure - Unix
+6. X-Content-Type-Options Header Missing
+
+Informational alerts:
+1. Authentication Request Identified
+2. Loosely Scoped Cookie
+3. Re-examine Cache-control Directives
+4. Retrieved from Cache
+5. Session Management Response Identified
+6. User Controllable HTML Element Attribute (Potential XSS)
+
+### 5.3 Before and After Comparison
+
+| Risk Level | Before | After |
+|---|---:|---:|
+| High | 2 | 0 |
+| Medium | 3 | 3 |
+| Low | 4 | 6 |
+| Informational | 2 | 6 |
+
+**Conclusion:**
+
+The After scan reported zero High alerts, compared with two High alerts in the Before scan.
+
+However, three Medium alerts and six Low alerts remain. These findings require further investigation and remediation.
+
+The scan results do not prove that the application is completely secure.
 
 ---
 
-## 5. استراتيجيات التصحيح (Mitigations) ومكانها في الكود
+## 6. Security Improvements and Mitigations
 
-| الهجوم | الحماية | مكانها (app_secure.py) |
+The secure application includes security improvements intended to reduce common web vulnerabilities.
+
+| Threat | Security Improvement | Relevant Code Area |
 |---|---|---|
-| T1 SQLi | Prepared Statements (علامات `?`) + `like()` لتهريب wildcards | `login`, `search` |
-| T2 IDOR | فحص الملكية قبل العرض | `get_appointment()` |
-| T3 Access Control | `login_required(role=...)` | `doctor`, `add_note` |
-| T4 Stored XSS | Jinja auto-escape (شيلنا `|safe`) | `appt`, `doctor` |
-| T5 CSRF | توكن سرّي في كل فورم + فحص قبل أي POST | `csrf_token`, `check_csrf` |
-| T6 Brute Force | قفل 60 ثانية بعد 5 محاولات + حد لكل IP | `locked()` |
-| T7 Plaintext pw | scrypt hashing | `generate_password_hash` |
-| T8 Weak key | مفتاح عشوائي 32 بايت / من البيئة | إعداد `secret_key` |
-| T9 Param Tampering | التحقق إن الميعاد متاح فعلًا + الدكتور/الساعة من DB | `book()` |
-| T10 Info disclosure | رسائل خطأ عامة + إخفاء نسخة السيرفر | `show_error`, `QuietHandler` |
-| T11 Caching | `Cache-Control: no-store` | `headers()` |
-| T12 Clickjacking | `X-Frame-Options` + `frame-ancestors` | `headers()`, `CSP` |
-| تكرار الحجز | UNIQUE INDEX في قاعدة البيانات | `upgrade()` |
+| SQL Injection | Parameterized SQL queries | Login and Search |
+| IDOR | Appointment ownership validation | Appointment access |
+| Broken Access Control | Authentication and role checks | Protected routes |
+| Stored XSS | Jinja automatic output escaping | Templates |
+| CSRF | CSRF protection should be verified and tested | Forms and POST routes |
+| Brute Force | Login attempt restrictions | Login handling |
+| Plaintext Passwords | Password hashing | Authentication |
+| Weak Session Secret | Random secret key configuration | Flask configuration |
+| Parameter Tampering | Server-side booking validation | Booking logic |
+| Information Disclosure | Safer error responses and server configuration | HTTP responses |
+| Sensitive Data Caching | No-store cache directives | Response headers |
+| Clickjacking | Frame protection headers | Security headers |
+
+**Important ZAP finding:**
+
+The After report still identifies missing CSRF tokens, CSP, and anti-clickjacking headers. Therefore, these protections must be reviewed in the running application and verified through additional tests before claiming that they are fully resolved.
 
 ---
 
-## 6. تنبيهات ZAP الـ 3 المتبقية (اتحلّت)
+## 7. Automated Security Tests
 
-| التنبيه | السبب | الحل |
-|---|---|---|
-| CSP Failure to Define Directive / Missing base-uri (Medium) | `base-uri`/`form-action`/`frame-ancestors` مش بيورثوا من `default-src` | اتكتبوا صراحةً في `CSP` |
-| CSP style-src unsafe-inline (Medium) | كان في CSS جوه الـ HTML | اتنقل لـ `static/style.css` و`style-src 'self'` |
-| Server Leaks Version Information (Low) | السيرفر بيكشف نسخة Werkzeug/Python | `QuietHandler` بيبعت `Server: web` |
+The project includes:
 
----
+`test_security.py`
 
-## 7. الاختبارات الآلية
+The team reported that the test suite passed 32 out of 32 tests.
 
-`test_security.py` بيقارن النسختين ويطبع عدد الاختبارات الناجحة في الآخر (دلوقتي **32/32**):
-10 هجمات (بتنجح على الضعيفة وتفشل على المؤمّنة) + فحوصات الـ headers + فحوصات المزايا (الحجز، الإلغاء، القفل، الملاحظات الطبية، ترقية قاعدة بيانات قديمة).
+The tests cover security behavior and application features, including:
+- Authentication and authorization.
+- SQL injection protection.
+- Input validation.
+- Security headers.
+- Appointment operations.
+- Medical note permissions.
+- Login restrictions.
 
----
-
-## 8. حدود المشروع (Limitations)
-
-- سيرفر تطوير (Flask dev server)؛ النشر الحقيقي محتاج سيرفر إنتاج + شهادة HTTPS موثوقة.
-- القفل بالـ IP ممكن يتأثر لو في بروكسي قدّام التطبيق (محتاج `X-Forwarded-For` بحذر).
-- مفيش تحقق إيميل أو استرجاع باسورد (خارج نطاق المشروع).
+The test result should be reproduced and recorded when preparing the final demonstration.
 
 ---
 
-## 9. مسؤوليات الفريق (لازم تتأكدوا منها قبل المناقشة)
+## 8. Limitations
 
-المطلوب نحسم مين عمل: **sqlmap** · **Intercept & Modify** · **Documentation** · **Recording** · **Presentation**.
-الجزء العملي (sqlmap + intercept + فحص ZAP) جاهز في `evidence/`، والتوثيق والعرض جاهزين. ناقص **تسجيل الفيديو ورفعه على Drive** — ده لازم تعملوه إنتوا (في سكربت مساعد في `recording_script.md`).
+- The application uses Flask's development server. Production deployment requires a production-ready server.
+- HTTPS deployment requires a trusted certificate.
+- Some security headers and cookie settings still require review based on the latest ZAP report.
+- Automated scanning cannot identify every possible security issue.
+- Further manual testing is required before production deployment.
+
+---
+
+## 9. Team Responsibilities and Final Deliverables
+
+The team should confirm responsibility for:
+- SQL injection testing.
+- Request inspection and modification.
+- ZAP Before and After scans.
+- Security documentation.
+- Practical recording.
+- Final presentation.
+
+### Evidence Directory
+
+The `evidence/` folder contains the testing evidence and ZAP reports.
+
+The practical recording must be completed, uploaded to Google Drive, and its link added to this document.
+
+The GitHub repository link must also be added before final submission.
